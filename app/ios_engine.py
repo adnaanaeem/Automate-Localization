@@ -26,6 +26,8 @@ from typing import Callable, Optional
 # 'zh-rCN'/'zh-rTW'). Flags are shared with engine.FLAG_EMOJI where the
 # code lines up; iOS-specific codes get their own entries below.
 
+from providers import is_permanent_error
+
 IOS_LANG_DISPLAY_NAMES = {
     'de': 'German', 'es': 'Spanish', 'fr': 'French', 'id': 'Indonesian',
     'it': 'Italian', 'ja': 'Japanese', 'ko': 'Korean', 'pt-BR': 'Portuguese (Brazil)',
@@ -229,16 +231,7 @@ def translate_string_to_languages(provider, client, text, context, target_langs)
     )
 
     try:
-        if provider == "gemini":
-            response = client.generate_content(instructions)
-            text_out = response.text
-        else:
-            response = client.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=[{"role": "user", "content": instructions}],
-                temperature=0.2,
-            )
-            text_out = response.choices[0].message.content
+        text_out = client.generate(instructions)
 
         name_to_code = {name: code for code, name in target_langs.items()}
         results = {}
@@ -285,6 +278,7 @@ def translate_string_with_retry(provider, client, text, context, target_langs,
     """
     results = {}
     still_missing = []
+    last_error = None
     for batch_langs in _chunk_lang_dict(target_langs, batch_size):
         pending = dict(batch_langs)
         attempt = 0
@@ -292,7 +286,10 @@ def translate_string_with_retry(provider, client, text, context, target_langs,
             attempt += 1
             try:
                 chunk_results = translate_string_to_languages(provider, client, text, context, pending)
-            except RuntimeError:
+            except RuntimeError as e:
+                if is_permanent_error(e):
+                    raise
+                last_error = e
                 chunk_results = {}
             for code, val in chunk_results.items():
                 if code in pending:
@@ -303,6 +300,9 @@ def translate_string_with_retry(provider, client, text, context, target_langs,
                     on_retry(attempt, len(pending))
                 time.sleep(1)
         still_missing.extend(pending.keys())
+    if not results and target_langs:
+        # Total failure: raise so the caller doesn't save an English-only entry.
+        raise last_error or RuntimeError("The AI returned no usable translations.")
     return results, still_missing
 
 

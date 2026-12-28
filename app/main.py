@@ -356,8 +356,10 @@ class Api:
                     sheet_error = str(e) or f"{type(e).__name__} (no message -- see log for details)"
                     on_log(f"Sheet sync failed: {type(e).__name__}: {e}\n{traceback.format_exc()}")
 
+        nothing_done = result.failures and not result.written_keys
+        error = next(iter(result.errors.values()), None)
         history.finish_run(
-            run_id, "completed",
+            run_id, "failed" if nothing_done else "completed", error=error,
             written=result.written, failures=result.failures,
             variant_written=result.variant_written,
             written_keys=sorted(result.written_keys),
@@ -367,6 +369,7 @@ class Api:
         payload = {
             "written": result.written,
             "failures": result.failures,
+            "error": error,
             "variant_written": result.variant_written,
             "sheet_status": sheet_status,
             "sheet_error": sheet_error,

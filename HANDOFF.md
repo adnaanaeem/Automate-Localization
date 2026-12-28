@@ -473,3 +473,11 @@ The user asked directly: how does key-already-exists get handled on iOS Import, 
 **Limits**: a run interrupted mid-*language* loses that language's in-flight batches (files are written per language after its batches finish) -- resume redoes just that language. History records don't hold translations themselves (those are in the project files).
 
 **Verified** (mocked provider/Sheets, config dir redirected to a temp dir): simulated a hard crash during French after German was written -> record stayed `running`, written keys + pending recorded; a new `Api` marked it `interrupted` and listed the unsynced keys; rescan showed only French missing; a resume run completed, uploaded both keys, cleared pending, and the old row's unsynced list went to empty. iOS add records `completed` with its key marked unsynced. `py_compile` + `node --check` pass. The History screen UI itself has not been clicked through yet.
+
+## 35. Every translation failed silently: retired Gemini models, swallowed errors
+
+**Reported**: all 10 languages "still missing after retries", nothing written. **Cause**: `providers.py`'s preferred models (1.5-flash, gemini-pro) were retired, so it took `available_models[0]` -- a text-to-speech model -- and the resulting 400 was turned into `{}` by both retry loops, then retried 11x per language (also why runs felt very slow).
+
+**Fix**: `providers.FallbackClient.generate(prompt)` tries low-cost models in order (`GEMINI_MODELS`, lite first; `OPENAI_MODELS`), sticks with the one that works, and stops early on 401. `is_permanent_error` (400/401/403/404) aborts a run at once with the real message; 429/5xx retry, and the last message shows on Results/History. A run that wrote nothing is recorded `failed`. iOS no longer saves an English-only entry when every language fails. Fallback is between models of the chosen provider, not Gemini -> OpenAI. `google.generativeai` is end-of-life; move to `google.genai` some day.
+
+**Verified** with fake clients (permanent = 1 attempt, 429 = 11, iOS catalog untouched, fallback order) and one real Gemini call: 6/6 strings in 1.2s on `gemini-flash-lite-latest`.

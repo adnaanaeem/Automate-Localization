@@ -30,6 +30,8 @@ from xml.sax.saxutils import escape as xml_escape
 
 import lxml.etree as ET
 
+from providers import is_permanent_error
+
 BATCH_SIZE = 25
 MAX_RETRIES_PER_BATCH = 2
 
@@ -326,16 +328,7 @@ def translate_batch(provider, client, batch_data, target_lang):
     )
 
     try:
-        if provider == "gemini":
-            response = client.generate_content(instructions)
-            text_out = response.text
-        else:
-            response = client.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=[{"role": "user", "content": instructions}],
-                temperature=0.2
-            )
-            text_out = response.choices[0].message.content
+        text_out = client.generate(instructions)
 
         lines = text_out.strip().split('\n')
         result = {}
@@ -352,7 +345,8 @@ def translate_batch(provider, client, batch_data, target_lang):
 
 
 def translate_batch_with_retry(provider, client, batch_data, target_lang, max_retries=MAX_RETRIES_PER_BATCH,
-                                on_retry: Optional[Callable[[int, int], None]] = None):
+                                on_retry: Optional[Callable[[int, int], None]] = None,
+                                on_error: Optional[Callable[[str], None]] = None):
     """
     Translates a batch, and retries only the keys that didn't come back.
     Returns (results, still_missing) so callers can report real failures
@@ -365,7 +359,11 @@ def translate_batch_with_retry(provider, client, batch_data, target_lang, max_re
         attempt += 1
         try:
             chunk_results = translate_batch(provider, client, pending, target_lang)
-        except RuntimeError:
+        except RuntimeError as e:
+            if is_permanent_error(e):
+                raise
+            if on_error:
+                on_error(str(e))
             chunk_results = {}
         for k, v in chunk_results.items():
             if k in pending:
@@ -487,6 +485,7 @@ class RunResult:
     sheet_status: str            # 'skipped' | 'synced' | 'error'
     sheet_error: Optional[str] = None
     sheet_tab_name: Optional[str] = None
+    errors: dict = field(default_factory=dict)  # display_name -> last AI error, only where keys are still missing
     written_keys: set = field(default_factory=set)  # union of keys newly translated this run, any language
 
 
@@ -579,6 +578,7 @@ class LocalizationEngine:
 
         written = {}
         failures = {}
+        errors = {}
         written_keys = set()
 
         for code, info in layout['languages'].items():
@@ -602,13 +602,19 @@ class LocalizationEngine:
                 def _on_retry(attempt, n_pending, _lang=display_name):
                     log(f"{_lang}: retry {attempt}, {n_pending} key(s) still missing, retrying...")
 
+                def _on_error(msg, _lang=display_name):
+                    log(msg)
+                    errors[_lang] = msg
+
                 try:
                     results, still_missing = translate_batch_with_retry(
                         provider, client, chunk, display_name,
-                        max_retries=max_retries, on_retry=_on_retry,
+                        max_retries=max_retries, on_retry=_on_retry, on_error=_on_error,
                     )
                 except Exception as e:
-                    log(f"{display_name}: batch failed entirely: {e}")
+                    if is_permanent_error(e):
+                        raise  # same failure for every batch and language: stop the run
+                    _on_error(f"{display_name}: batch failed entirely: {e}")
                     results, still_missing = {}, chunk
 
                 lang_results.update(results)
@@ -646,6 +652,7 @@ class LocalizationEngine:
         return RunResult(
             written=written,
             failures=failures,
+            errors={lang: msg for lang, msg in errors.items() if lang in failures},
             variant_written=variant_written,
             sheet_status='skipped',
             written_keys=written_keys,

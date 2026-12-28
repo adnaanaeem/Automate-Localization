@@ -519,6 +519,7 @@ function renderResultsScreen(payload) {
   const failLangs = Object.keys(payload.failures || {});
   if (failLangs.length) {
     html += `<div class="section-title summary-warn">Still missing after retries</div>`;
+    if (payload.error) html += `<p class="error-text">${escapeHtml(payload.error)}</p>`;
     failLangs.forEach(lang => {
       html += `<div class="results-lang-row"><span>${escapeHtml(lang)}</span><span class="count-fail">${payload.failures[lang].length}</span></div>`;
       html += `<div class="hint">${payload.failures[lang].map(escapeHtml).join(", ")}</div>`;
